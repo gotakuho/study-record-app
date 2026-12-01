@@ -1,5 +1,5 @@
 "use client";
-
+import { calculateTotalMinutes } from "./study-utils";
 import { FormEvent, useEffect, useState } from "react";
 
 type StudyRecord = {
@@ -23,9 +23,13 @@ export default function Home() {
     try {
       const savedRecords = localStorage.getItem("studyRecords");
 
+
       if (savedRecords) {
+        // ブラウザに保存された学習記録を初期表示時に復元する
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setRecords(JSON.parse(savedRecords) as StudyRecord[]);
       }
+
     } catch {
       console.error("保存されたデータを読み込めませんでした。");
     }
@@ -43,10 +47,7 @@ export default function Home() {
   }, [records, isLoaded]);
 
   // 计算全部学习时间
-  const totalMinutes = records.reduce(
-    (total, record) => total + record.minutes,
-    0
-  );
+  const totalMinutes = calculateTotalMinutes(records);
 
   // 添加学习记录
   function addRecord(event: FormEvent<HTMLFormElement>) {
