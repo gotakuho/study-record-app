@@ -3,23 +3,108 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import Home from "./page";
 
-// 每次测试之前清空以前的数据
+// 画面遷移のモック
+const mockRouter = {
+  replace: jest.fn(),
+};
+
+jest.mock("next/navigation", () => ({
+  useRouter: () => mockRouter,
+}));
+
+// Supabaseのモック
+const mockAuth = jest.fn();
+const mockSignOut = jest.fn();
+const mockFrom = jest.fn();
+
+jest.mock("./supabase", () => ({
+  supabase: {
+    auth: {
+      onAuthStateChange: (...args: unknown[]) =>
+        mockAuth(...args),
+      signOut: (...args: unknown[]) =>
+        mockSignOut(...args),
+    },
+    from: (...args: unknown[]) => mockFrom(...args),
+  },
+}));
+
+// データベース操作のモック
+const mockQuery = {
+  select: jest.fn().mockReturnThis(),
+  eq: jest.fn().mockReturnThis(),
+  insert: jest.fn().mockReturnThis(),
+  delete: jest.fn().mockReturnThis(),
+  order: jest.fn(),
+  single: jest.fn(),
+};
+
+// テスト用の学習記録
+const sampleRecord = {
+  id: 1,
+  subject: "日本語",
+  minutes: 60,
+  memo: "文法の復習",
+  created_at: "2026-12-15T00:00:00Z",
+};
+
+type TestSession = {
+  user: { id: string };
+} | null;
+
+// テストの初期設定
 beforeEach(() => {
-  localStorage.clear();
+  jest.clearAllMocks();
+
+  mockAuth.mockImplementation(
+    (
+      callback: (
+        event: string,
+        session: TestSession
+      ) => void
+    ) => {
+      callback("INITIAL_SESSION", {
+        user: { id: "test-user" },
+      });
+
+      return {
+        data: {
+          subscription: {
+            unsubscribe: jest.fn(),
+          },
+        },
+      };
+    }
+  );
+
+  mockFrom.mockReturnValue(mockQuery);
+
+  mockQuery.order.mockReset().mockResolvedValue({
+    data: [],
+    error: null,
+  });
+
+  mockQuery.single.mockReset().mockResolvedValue({
+    data: sampleRecord,
+    error: null,
+  });
+
+  mockSignOut.mockResolvedValue({
+    error: null,
+  });
 });
 
-// 每次测试结束后恢复被模拟的函数
 afterEach(() => {
   jest.restoreAllMocks();
 });
 
-// 测试1：初始画面
-test("初期画面が正しく表示される", () => {
+// テスト1：初期画面
+test("初期画面が正しく表示される", async () => {
   render(<Home />);
 
   expect(
-    screen.getByRole("heading", {
-      name: "学習記録アプリ"
+    await screen.findByRole("heading", {
+      name: "学習記録アプリ",
     })
   ).toBeInTheDocument();
 
@@ -28,15 +113,15 @@ test("初期画面が正しく表示される", () => {
   ).toBeInTheDocument();
 });
 
-// 测试2：添加学习记录
+// テスト2：学習記録の追加
 test("学習記録を追加できる", async () => {
   const user = userEvent.setup();
 
   render(<Home />);
 
   await user.click(
-    screen.getByRole("button", {
-      name: "学習記録を追加"
+    await screen.findByRole("button", {
+      name: "学習記録を追加",
     })
   );
 
@@ -50,49 +135,54 @@ test("学習記録を追加できる", async () => {
     "60"
   );
 
+  await user.type(
+    screen.getByLabelText("メモ"),
+    "文法の復習"
+  );
+
   await user.click(
     screen.getByRole("button", {
-      name: "保存"
+      name: "保存",
     })
   );
 
   expect(
-    screen.getByRole("heading", {
-      name: "日本語"
+    await screen.findByRole("heading", {
+      name: "日本語",
     })
   ).toBeInTheDocument();
+
+  expect(mockQuery.insert).toHaveBeenCalledWith({
+    user_id: "test-user",
+    subject: "日本語",
+    minutes: 60,
+    memo: "文法の復習",
+  });
 
   expect(
     screen.getByText("記録件数：1件")
   ).toBeInTheDocument();
 });
 
-// 测试3：显示总学习时间
-test("合計勉強時間が正しく表示される", () => {
-  localStorage.setItem(
-    "studyRecords",
-    JSON.stringify([
+// テスト3：合計時間
+test("合計勉強時間を正しく表示できる", async () => {
+  mockQuery.order.mockResolvedValue({
+    data: [
+      sampleRecord,
       {
-        id: 1,
-        subject: "日本語",
-        minutes: 60,
-        memo: "",
-        date: "2026/12/1"
-      },
-      {
+        ...sampleRecord,
         id: 2,
         subject: "Java",
         minutes: 30,
-        memo: "",
-        date: "2026/12/1"
-      }
-    ])
-  );
+      },
+    ],
+    error: null,
+  });
 
   render(<Home />);
 
   expect(
-    screen.getByText("90分")
+    await screen.findByText("90分")
   ).toBeInTheDocument();
 
   expect(
@@ -100,22 +190,14 @@ test("合計勉強時間が正しく表示される", () => {
   ).toBeInTheDocument();
 });
 
-// 测试4：删除学习记录
+// テスト4：記録の削除
 test("学習記録を削除できる", async () => {
   const user = userEvent.setup();
 
-  localStorage.setItem(
-    "studyRecords",
-    JSON.stringify([
-      {
-        id: 1,
-        subject: "Java",
-        minutes: 30,
-        memo: "",
-        date: "2026/12/1"
-      }
-    ])
-  );
+  mockQuery.order.mockResolvedValue({
+    data: [sampleRecord],
+    error: null,
+  });
 
   jest.spyOn(window, "confirm")
     .mockReturnValue(true);
@@ -123,31 +205,27 @@ test("学習記録を削除できる", async () => {
   render(<Home />);
 
   await user.click(
-    screen.getByRole("button", {
-      name: "削除"
+    await screen.findByRole("button", {
+      name: "削除",
     })
   );
 
   expect(
-    screen.getByText("記録件数：0件")
+    await screen.findByText("記録件数：0件")
   ).toBeInTheDocument();
 
-  expect(
-    screen.queryByRole("heading", {
-      name: "Java"
-    })
-  ).not.toBeInTheDocument();
+  expect(mockQuery.delete).toHaveBeenCalled();
 });
 
-// 测试5：不允许输入0分钟
-test("無効な学習時間を登録できない", async () => {
+// テスト5：入力チェック
+test("0分の学習記録を登録できない", async () => {
   const user = userEvent.setup();
 
   render(<Home />);
 
   await user.click(
-    screen.getByRole("button", {
-      name: "学習記録を追加"
+    await screen.findByRole("button", {
+      name: "学習記録を追加",
     })
   );
 
@@ -161,11 +239,53 @@ test("無効な学習時間を登録できない", async () => {
 
   await user.click(
     screen.getByRole("button", {
-      name: "保存"
+      name: "保存",
     })
   );
 
-  expect(
-    screen.getByText("記録件数：0件")
-  ).toBeInTheDocument();
+  expect(mockQuery.insert).not.toHaveBeenCalled();
+});
+
+// テスト6：未ログイン
+test("未ログインの場合はログイン画面へ移動する", () => {
+  mockAuth.mockImplementation(
+    (
+      callback: (
+        event: string,
+        session: TestSession
+      ) => void
+    ) => {
+      callback("INITIAL_SESSION", null);
+
+      return {
+        data: {
+          subscription: {
+            unsubscribe: jest.fn(),
+          },
+        },
+      };
+    }
+  );
+
+  render(<Home />);
+
+  expect(mockRouter.replace)
+    .toHaveBeenCalledWith("/login");
+});
+
+// テスト7：ログアウト
+test("ログアウト処理を実行できる", async () => {
+  const user = userEvent.setup();
+
+  render(<Home />);
+
+  await user.click(
+    await screen.findByRole("button", {
+      name: "ログアウト",
+    })
+  );
+
+  expect(mockSignOut).toHaveBeenCalledWith({
+    scope: "local",
+  });
 });
